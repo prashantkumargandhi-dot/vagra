@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffc4dd">
+<title>Vagra register</title>
+<style>
+:root{--bg:#fff9f0;--card:#fffdf9;--ink:#14246b;--line:#f3b6d0;--brand:#ffc4dd}
+body{margin:0 auto;max-width:640px;padding:12px;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+h1{font-size:22px;margin:4px 0;padding:12px;border-radius:12px;background:linear-gradient(90deg,#ffc4dd,#ffe7a8,#bdf0e3)}
+input[type=checkbox]{width:auto;min-height:0;margin-right:8px}
+#feeders label{display:block;padding:8px 0}
+input,select,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:10px;margin:4px 0;border:2px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+button{background:var(--brand);font-weight:600}
+nav,.row{display:flex;gap:6px}
+nav button{background:var(--card)}nav button.on{background:var(--brand)}
+.item{background:var(--card);border:1px solid var(--line);border-left:10px solid var(--c);border-radius:10px;padding:10px;margin:8px 0;overflow-wrap:anywhere}
+img{max-width:100%}
+[hidden]{display:none!important}
+nav{position:sticky;top:0;background:var(--bg);padding:4px 0}
+input,select,textarea,button{min-height:48px}
+.item,h1{box-shadow:0 3px 10px #f3b6d055}
+</style>
+</head>
+<body>
+<h1>Subdivision register</h1>
+<div id="who"></div>
+<p id="msg" role="status"></p>
+
+<form id="loginF">
+  <input name="emp" inputmode="numeric" placeholder="Employee number" required>
+  <input name="pin" type="password" placeholder="PIN" required>
+  <button>Log in</button>
+</form>
+
+<div id="app" hidden>
+  <nav>
+    <button data-t="new" class="on">New work</button>
+    <button data-t="work">Work list</button>
+    <button data-t="out">Outages</button>
+    <button data-t="sum">Summary</button>
+  </nav>
+
+  <section id="new">
+    <form id="jobF">
+      <input name="location" placeholder="Location" required>
+      <input name="feeder" placeholder="Feeder name" required>
+      <select name="type" required></select>
+      <textarea name="details" placeholder="What needs to be done" required></textarea>
+      <label>Photo of the location<input id="photo" type="file" accept="image/*"></label>
+      <button>Save entry</button>
+    </form>
+  </section>
+
+  <section id="work" hidden>
+    <div class="row"><select id="fType"></select><select id="fStatus"></select></div>
+    <div class="row"><select id="order"><option value="-1">Newest first</option><option value="1">Oldest first</option></select><button id="reload">Refresh</button></div>
+    <div id="jobs"></div>
+  </section>
+
+  <section id="out" hidden>
+    <details id="newOut"><summary><b>+ Record new outage</b></summary>
+    <form id="outF">
+      <select name="kind"><option>Planned</option><option>Unplanned</option></select>
+      <select name="scope"><option value="Feeder">Feeder shutdown</option><option value="SS">Whole substation shutdown</option></select>
+      <select name="ss" required></select>
+      <div id="feeders"></div>
+      <input name="area" placeholder="Area affected (optional)">
+      <input name="reason" placeholder="Reason or work" required>
+      <label>Start time<input name="from" type="datetime-local" required></label>
+      <label id="endL">End time<input name="end" type="datetime-local" required></label>
+      <select name="poster"><option value="">No poster</option><option value="gu">Poster in Gujarati (planned only)</option><option value="en">Poster in English (planned only)</option></select>
+      <button>Record outage</button>
+    </form>
+    </details>
+    <div id="poster"></div>
+    <h2>Pending outages</h2>
+    <div id="outs"></div>
+  </section>
+
+  <section id="sum" hidden>
+    <form id="sumF">
+      <select name="status"><option value="">All statuses</option><option>Pending</option><option>Restored</option><option>Deleted</option></select>
+      <select name="kind"><option value="">Planned and unplanned</option><option>Planned</option><option>Unplanned</option></select>
+      <select name="ss"></select>
+      <select name="cat"></select>
+      <label>From date<input name="d1" type="date"></label>
+      <label>To date<input name="d2" type="date"></label>
+      <button>Show</button>
+    </form>
+    <div id="result"></div>
+  </section>
+</div>
+
+<script>
+const TYPES=['Line maintenance','Transformer maintenance','Transformer failure','Tree cutting','Power restoration','New connection','Other'];
+const COLORS={'Pending':'#ef6c00','Executed':'#2e7d32'};
+const state=j=>j.Status==='Executed'?'Executed':'Pending';
+const span=m=>Math.floor(m/60)+' h '+(m%60)+' min';
+const WHY=['Shutdown cancelled','Postponed','Wrong entry','Dummy or test entry','Other'];
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const when=t=>t?new Date(t).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}):'';
+const opts=(a,first)=>(first?'<option value="">'+first+'</option>':'')+a.map(x=>'<option>'+x+'</option>').join('');
+let me, cred, data={jobs:[],outages:[],feeders:[]};
+
+$('[name=type]').innerHTML=opts(TYPES);
+$('#fType').innerHTML=opts(TYPES,'All work types');
+$('#fStatus').innerHTML=opts(Object.keys(COLORS),'All statuses');
+
+// Paste your web app URL (ends in /exec) between the quotes
+const API='https://script.google.com/macros/s/AKfycbxXq7ZIlCv09phIb6qJHTNhUkiP6iW9dVTqyds8sxi6AvTbTv1N7xIEYRL_WDYbMI5d/exec';
+async function call(fn,...args){
+  $('#msg').textContent='Please wait…';
+  try{
+    const res=await fetch(API,{method:'POST',credentials:'omit',body:JSON.stringify({fn,args})});
+    const out=await res.json();
+    if(!out.ok) throw new Error(out.error);
+    $('#msg').textContent='';
+    return out.r;
+  }catch(e){
+    const m=e instanceof TypeError||e instanceof SyntaxError?'Could not reach the server. Check the network. If you were saving, check the list before trying again.':e.message;
+    $('#msg').textContent=m; alert(m); throw new Error(m);
+  }
+}
+
+async function load(){data=await call('list',cred);lists();draw()}
+
+function draw(){
+  const t=$('#fType').value, s=$('#fStatus').value, o=+$('#order').value;
+  $('#jobs').innerHTML=data.jobs
+    .filter(j=>(!t||j.Type===t)&&(!s||state(j)===s))
+    .sort((a,b)=>o*(a.Entered-b.Entered))
+    .map(j=>`<div class="item" style="--c:${COLORS[state(j)]}" data-id="${esc(j.ID)}">
+      <b>${esc(j.Type)}: ${esc(j.Location)}</b><br>Feeder ${esc(j.Feeder)}<br>${esc(j.Details)}<br>
+      <small>${esc(j.Name)}, ${esc(j.Designation)} (${esc(j.EmpNo)}), ${when(j.Entered)}</small><br>
+      <b>${state(j)}</b> ${esc(j.Remarks)} <small>${esc(j.UpdatedBy)} ${when(j.UpdatedAt)}</small>
+      ${j.Photo?`<button data-photo="${esc(j.Photo)}">View photo</button>`:''}
+      ${me.sup?`<select>${opts(Object.keys(COLORS))}</select><input placeholder="Remarks"><button data-save>Update status</button>`:''}
+    </div>`).join('')||'<p>No entries to show.</p>';
+  document.querySelectorAll('#jobs .item').forEach(d=>{
+    const sel=d.querySelector('select');
+    if(sel) sel.value=state(data.jobs.find(j=>j.ID===d.dataset.id));
+  });
+  $('#outs').innerHTML=data.outages.filter(x=>stat(x)==='Pending')
+    .sort((a,b)=>b.Entered-a.Entered).map(x=>card(x,true)).join('')||'<p>No pending outages.</p>';
+}
+
+const stat=x=>x.DeletedAt?'Deleted':x.Restored?'Restored':'Pending';
+const uniq=a=>[...new Set(a.map(v=>String(v).trim()).filter(Boolean))].sort();
+const mins=(a,b)=>span(Math.round((b-a)/60000));
+
+function card(x,act){
+  const s=stat(x);
+  return `<div class="item" data-id="${esc(x.ID)}" style="--c:${{Pending:'#e0245e',Restored:'#2e7d32',Deleted:'#777'}[s]}">
+    <b>${s}: ${esc(x.Kind)} ${x.Scope==='SS'?'substation':'feeder'} outage</b><br>${esc(x.SS)}<br>Feeders: ${esc(x.Feeder)}${x.Category?' ['+esc(x.Category)+']':''}<br>
+    ${x.Villages?'Villages: '+esc(x.Villages)+'<br>':''}${x.Area?esc(x.Area)+'. ':''}${esc(x.Reason)}<br>
+    From ${when(x.From)}${x.PlannedEnd?'<br>Planned end '+when(x.PlannedEnd)+' ('+mins(x.From,x.PlannedEnd)+')':''}<br>
+    <small>Entered by ${esc(x.Name)} (${esc(x.EmpNo)}), ${when(x.Entered)}</small>
+    ${x.Restored?`<br>Restored ${when(x.Restored)} by ${esc(x.RestoredBy)} (${esc(x.RestoredEmp)}). Total ${mins(x.From,x.Restored)}`:''}
+    ${x.DeletedAt?`<br>Deleted ${when(x.DeletedAt)} by ${esc(x.DeletedBy)}: ${esc(x.DeleteReason)}`:''}
+    ${act?`<input class="remp" placeholder="Restored by employee number" value="${esc(me.emp)}"><label>Restored at<input class="rat" type="datetime-local"></label><button data-restore>Mark restored</button>`:''}
+    ${s==='Deleted'?'':'<button data-share>Share message on WhatsApp</button>'}
+    ${act&&x.Kind==='Planned'?'<div class="row"><button data-poster="gu">Gujarati poster</button><button data-poster="en">English poster</button></div>':''}
+    ${act?`<select class="why">${opts(WHY,'Reason for deletion')}</select><button data-del>Delete entry</button>`:''}</div>`;
+}
+
+// Fills the dropdowns from the Feeders tab, keeping the current choice
+function fill(el,values,first){
+  const v=el.value;
+  el.innerHTML='<option value="">'+first+'</option>'+values.map(x=>'<option>'+esc(x)+'</option>').join('');
+  el.value=values.includes(v)?v:'';
+}
+function lists(){
+  const ss=uniq(data.feeders.map(f=>f.SS));
+  fill($('#outF [name=ss]'),ss,'Choose substation');
+  fill($('#sumF [name=ss]'),ss,'All substations');
+  fill($('#sumF [name=cat]'),uniq(data.feeders.map(f=>String(f.Category).toUpperCase())),'All feeder categories');
+  showFeeders();
+}
+function showFeeders(){
+  const ss=$('#outF [name=ss]').value, whole=$('#outF [name=scope]').value==='SS';
+  const list=data.feeders.filter(f=>String(f.SS).trim()===ss);
+  const info=f=>esc(f.Feeder)+' ('+esc(f.Category)+')'+(f.Villages?': '+esc(f.Villages):'');
+  $('#feeders').innerHTML=!ss?'':whole?'<p>All '+list.length+' feeders are included:<br>'+list.map(info).join('<br>')+'</p>'
+    :list.map(f=>`<label><input type="checkbox" name="feeders" value="${esc(String(f.Feeder).trim())}">${info(f)}</label>`).join('');
+}
+$('#outF [name=ss]').onchange=$('#outF [name=scope]').onchange=showFeeders;
+
+$('#sumF').onsubmit=async e=>{
+  e.preventDefault();
+  const q=Object.fromEntries(new FormData(e.target));
+  await load();
+  const d1=q.d1?new Date(q.d1+'T00:00').getTime():-Infinity, d2=q.d2?new Date(q.d2+'T23:59:59').getTime():Infinity;
+  const found=data.outages.filter(x=>(!q.status||stat(x)===q.status)&&(!q.kind||x.Kind===q.kind)&&(!q.ss||x.SS===q.ss)
+    &&(!q.cat||String(x.Category).split(', ').includes(q.cat))&&x.From>=d1&&x.From<=d2).sort((a,b)=>b.Entered-a.Entered);
+  const total=found.filter(x=>stat(x)==='Restored').reduce((m,x)=>m+Math.round((x.Restored-x.From)/60000),0);
+  $('#result').innerHTML=`<p><b>${found.length} outage(s).</b> Total duration of restored ones: ${span(total)}</p>`+found.map(x=>card(x,false)).join('');
+};
+
+function message(x){
+  let t=`${x.Kind} ${x.Scope==='SS'?'substation':'feeder'} outage\nSS: ${x.SS}\nFeeders: ${x.Feeder}${x.Area?'\nArea: '+x.Area:''}\nReason: ${x.Reason}${x.Villages?'\nVillages: '+x.Villages:''}\nStart: ${when(x.From)}`;
+  if(x.PlannedEnd) t+=`\nPlanned end: ${when(x.PlannedEnd)}\nPlanned duration: ${span(Math.round((x.PlannedEnd-x.From)/60000))}`;
+  if(x.Restored) t+=`\nRestored: ${when(x.Restored)}\nActual duration: ${span(Math.round((x.Restored-x.From)/60000))}`;
+  return t;
+}
+
+function poster(x,lang){
+  const gu=lang==='gu', L=gu?['વીજ પુરવઠો બંધ રહેશે','વાગરા પેટા વિભાગીય કચેરી, ડીજીવીસીએલ','તારીખ','સમય','કારણ','સબ સ્ટેશન','પ્રભાવિત ફીડરો','કામ પૂર્ણ થયે કોઈ પણ જાણ વગર પુરવઠો ચાલુ કરવામાં આવશે.']
+    :['Power outage','Vagra Sub Division Office, DGVCL','Date','Time','Reason','Substation','Feeders affected','Power will be restored without any intimation when work is completed.'];
+  const loc=gu?'gu-IN':'en-IN', d=t=>new Date(t).toLocaleDateString(loc,{day:'2-digit',month:'2-digit',year:'numeric',weekday:'long'}), tm=t=>new Date(t).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
+  const rows=[];
+  const add=(text,size=36,color='#14246b')=>rows.push({text,size,color});
+  add(L[0],60,'#c2105a'); add(L[2]+': '+d(x.From));
+  add(L[3]+': '+tm(x.From)+' - '+tm(x.PlannedEnd)+(d(x.From)!==d(x.PlannedEnd)?' ('+d(x.PlannedEnd)+')':''));
+  add(L[4]+': '+x.Reason); add(L[5]+': '+x.SS,42,'#c2105a'); add(L[6],42,'#c2105a');
+  x.Feeder.split(', ').forEach((f,i)=>add((i+1)+'. '+f)); if(x.Villages) add((gu?'ગામ: ':'Villages: ')+x.Villages,30); add(L[7],30); add(L[1],34,'#c2105a');
+  const c=document.createElement('canvas'), g=c.getContext('2d'), lines=[];
+  c.width=1080;
+  rows.forEach(r=>{
+    g.font=`bold ${r.size}px sans-serif`;
+    let line='';
+    String(r.text).split(' ').forEach(w=>{
+      if(line&&g.measureText(line+' '+w).width>960){lines.push({...r,text:line});line=w}
+      else line=line?line+' '+w:w;
+    });
+    lines.push({...r,text:line,gap:18});
+  });
+  c.height=260+lines.reduce((h,l)=>h+l.size*1.4+(l.gap||0),0);
+  g.fillStyle='#fff9f0'; g.fillRect(0,0,c.width,c.height);
+  g.fillStyle='#c2105a'; g.fillRect(0,0,c.width,160); g.fillRect(0,c.height-30,c.width,30);
+  g.textAlign='center'; g.fillStyle='#fff'; g.font='bold 80px sans-serif'; g.fillText('DGVCL',540,110);
+  let y=220;
+  lines.forEach(l=>{g.font=`bold ${l.size}px sans-serif`;g.fillStyle=l.color;g.fillText(l.text,540,y);y+=l.size*1.4+(l.gap||0)});
+  const url=c.toDataURL('image/png');
+  $('#poster').innerHTML=`<p>Press and hold the picture to save or share it.</p><img src="${url}" alt="Outage poster"><a href="${url}" download="outage.png">Download poster</a>`;
+  $('#poster').scrollIntoView();
+}
+
+$('#loginF').onsubmit=async e=>{
+  e.preventDefault();
+  cred=Object.fromEntries(new FormData(e.target));
+  me=await call('login',cred);
+  $('#who').textContent=me.name+', '+me.desig+' ('+me.emp+')';
+  e.target.hidden=true; $('#app').hidden=false;
+  load();
+};
+
+// Shrinks the photo so it uploads on a weak network
+async function shrink(file){
+  if(!file) return '';
+  const img=await createImageBitmap(file), k=Math.min(1,1200/Math.max(img.width,img.height));
+  const c=document.createElement('canvas');
+  c.width=img.width*k; c.height=img.height*k;
+  c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',0.7);
+}
+
+function submit(form,fn,prepare){
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const btn=form.querySelector('button'); btn.disabled=true;
+    try{
+      const v=Object.fromEntries(new FormData(form));
+      await prepare(v);
+      const id=await call(fn,cred,v);
+      form.reset(); await load();
+      kindChange();
+      alert('Entry submitted.');
+      if(v.poster&&v.kind==='Planned') poster(data.outages.find(o=>o.ID===id),v.poster);
+    }catch(err){$('#msg').textContent=err.message}
+    btn.disabled=false;
+  };
+}
+submit($('#jobF'),'addJob',async v=>v.photo=await shrink($('#photo').files[0]));
+submit($('#outF'),'addOutage',async v=>{
+  v.from=new Date(v.from).getTime(); v.end=v.end?new Date(v.end).getTime():'';
+  v.feeders=[...document.querySelectorAll('[name=feeders]:checked')].map(i=>i.value);
+  if(v.scope!=='SS'&&!v.feeders.length){alert('Tick at least one feeder.');throw new Error('Tick at least one feeder.')}
+});
+function kindChange(){
+  const p=$('[name=kind]').value==='Planned';
+  $('#endL').hidden=!p; $('[name=end]').required=p; $('[name=end]').disabled=!p;
+}
+$('[name=kind]').onchange=kindChange;
+
+$('#app').onclick=async e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  const d=b.dataset;
+  if(d.t){
+    ['new','work','out','sum'].forEach(id=>$('#'+id).hidden=id!==d.t);
+    document.querySelectorAll('nav button').forEach(n=>n.classList.toggle('on',n===b));
+    if(d.t!=='new') load();
+  } else if(b.id==='reload') load();
+  else if(d.photo){
+    const img=new Image(); img.src=await call('getPhoto',cred,d.photo); b.replaceWith(img);
+  } else if('save' in d){
+    const card=b.closest('.item');
+    await call('setStatus',cred,card.dataset.id,card.querySelector('select').value,card.querySelector('input').value);
+    load();
+  } else if('restore' in d){
+    const card=b.closest('.item'), at=card.querySelector('.rat').value;
+    if(!at) return alert('Enter the restoration time.');
+    await call('restore',cred,card.dataset.id,card.querySelector('.remp').value,new Date(at).getTime());
+    alert('Restoration recorded.'); load();
+  } else if('del' in d){
+    const card=b.closest('.item'), why=card.querySelector('.why').value;
+    if(!why) return alert('Choose a reason for deletion.');
+    await call('removeOutage',cred,card.dataset.id,why);
+    alert('Entry deleted.'); load();
+  } else if('share' in d||d.poster){
+    const x=data.outages.find(o=>o.ID===b.closest('.item').dataset.id);
+    if(d.poster) poster(x,d.poster);
+    else window.open('https://wa.me/?text='+encodeURIComponent(message(x)),'_blank');
+  }
+};
+['#fType','#fStatus','#order'].forEach(s=>$(s).onchange=draw);
+</script>
+</body>
+</html>
